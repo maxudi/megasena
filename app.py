@@ -24,7 +24,61 @@ os.makedirs(DB_DIR, exist_ok=True)
 DB_PATH = os.path.join(DB_DIR, "auditoria_geracoes.db")
 
 
-def init_db():
+def init_db()
+
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+
+
+def verificar_integridade_chain() -> tuple:
+    """
+    Recalcula todos os hashes da tabela geracoes em ordem crescente de ID
+    para provar se algum registro foi alterado ou apagado.
+    Retorna (ok: bool, total: int, erros: list[str], registros: list[dict]).
+    """
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, timestamp_utc, client_ip, qtd_jogos, qtd_dezenas,
+               apostas_json, filtros_json, prev_hash, record_hash
+        FROM geracoes
+        ORDER BY id ASC
+    """)
+    rows = cur.fetchall()
+    conn.close()
+
+    esperado_prev = "0" * 64
+    erros = []
+    registros = []
+
+    for r in rows:
+        payload = f"{r['timestamp_utc']}|{r['client_ip']}|{r['apostas_json']}|{r['filtros_json']}|{r['prev_hash']}"
+        hash_calc = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+        integ_prev = (r["prev_hash"] == esperado_prev)
+        integ_hash = (r["record_hash"] == hash_calc)
+
+        if not integ_prev:
+            erros.append(f"ID #{r['id']}: prev_hash quebrado (esperado {esperado_prev[:12]}..., encontrado {r['prev_hash'][:12]}...).")
+        if not integ_hash:
+            erros.append(f"ID #{r['id']}: record_hash adulterado (recalculado {hash_calc[:12]}..., gravado {r['record_hash'][:12]}...).")
+
+        esperado_prev = r["record_hash"]
+        registros.append({
+            "id": r["id"],
+            "timestamp_utc": r["timestamp_utc"],
+            "client_ip": r["client_ip"],
+            "qtd_jogos": r["qtd_jogos"],
+            "qtd_dezenas": r["qtd_dezenas"],
+            "apostas_json": r["apostas_json"],
+            "filtros_json": r["filtros_json"],
+            "prev_hash": r["prev_hash"],
+            "record_hash": r["record_hash"],
+            "integro": integ_prev and integ_hash,
+        })
+
+    return (len(erros) == 0), len(rows), erros, registros
+:
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute("""
@@ -867,3 +921,68 @@ if st.button("🚀 Gerar Apostas Otimizadas", type="primary"):
             )
         else:
             st.info("Coloque o arquivo `canhoto.png` na mesma pasta do `app.py` para gerar os volantes.")
+
+
+# ===================== ÁREA DE AUDITORIA (PROTEGIDA POR SENHA) =====================
+st.divider()
+with st.expander("🔐 Área de Auditoria (Admin - consultar gerações e validar hashes)"):
+    if not ADMIN_PASSWORD:
+        st.warning("Defina a variável de ambiente `ADMIN_PASSWORD` no EasyPanel para liberar o acesso ao histórico de auditoria.")
+    else:
+        senha_digitada = st.text_input("Senha de administrador", type="password", key="admin_pwd_input")
+        if senha_digitada:
+            if senha_digitada == ADMIN_PASSWORD:
+                ok_chain, total_reg, erros_chain, registros = verificar_integridade_chain()
+
+                if total_reg == 0:
+                    st.info("Nenhuma geração registrada no banco ainda.")
+                else:
+                    if ok_chain:
+                        st.success(f"Corrente íntegra! Todos os {total_reg} registros passaram na validação SHA-256.")
+                    else:
+                        st.error("Atenção: foram detectadas quebras na corrente de hashes!")
+                        for err in erros_chain:
+                            st.write(f"- {err}")
+
+                    # Exibe do mais recente para o mais antigo
+                    regs_desc = list(reversed(registros))
+                    tabela_audit = []
+                    for r in regs_desc:
+                        try:
+                            jogos_lista = json.loads(r["apostas_json"])
+                            jogos_fmt = " | ".join("-".join(f"{n:02d}" for n in j) for j in jogos_lista)
+                        except Exception:
+                            jogos_fmt = r["apostas_json"]
+
+                        tabela_audit.append({
+                            "ID": r["id"],
+                            "Data/Hora (UTC)": r["timestamp_utc"],
+                            "IP": r["client_ip"],
+                            "Qtd": f"{r['qtd_jogos']}x{r['qtd_dezenas']}",
+                            "Status": "OK" if r["integro"] else "ERRO",
+                            "Apostas": jogos_fmt,
+                            "Hash SHA-256": r["record_hash"],
+                        })
+
+                    df_audit = pd.DataFrame(tabela_audit)
+                    st.dataframe(df_audit, use_container_width=True, hide_index=True)
+
+                    col_a1, col_a2 = st.columns(2)
+                    col_a1.download_button(
+                        "⬇️ Baixar Auditoria (CSV)",
+                        df_audit.to_csv(index=False).encode("utf-8"),
+                        "auditoria_geracoes.csv",
+                        "text/csv",
+                        key="dl_audit_csv",
+                    )
+                    if os.path.exists(DB_PATH):
+                        with open(DB_PATH, "rb") as fdb:
+                            col_a2.download_button(
+                                "⬇️ Baixar Banco SQLite (.db)",
+                                fdb.read(),
+                                "auditoria_geracoes.db",
+                                "application/octet-stream",
+                                key="dl_audit_db",
+                            )
+            else:
+                st.error("Senha incorreta.")
