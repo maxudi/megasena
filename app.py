@@ -22,63 +22,10 @@ st.set_page_config(page_title="Gerador Filtrado - Mega-Sena", layout="wide")
 DB_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DB_DIR, exist_ok=True)
 DB_PATH = os.path.join(DB_DIR, "auditoria_geracoes.db")
-
-
-def init_db()
-
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 
 
-def verificar_integridade_chain() -> tuple:
-    """
-    Recalcula todos os hashes da tabela geracoes em ordem crescente de ID
-    para provar se algum registro foi alterado ou apagado.
-    Retorna (ok: bool, total: int, erros: list[str], registros: list[dict]).
-    """
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute("""
-        SELECT id, timestamp_utc, client_ip, qtd_jogos, qtd_dezenas,
-               apostas_json, filtros_json, prev_hash, record_hash
-        FROM geracoes
-        ORDER BY id ASC
-    """)
-    rows = cur.fetchall()
-    conn.close()
-
-    esperado_prev = "0" * 64
-    erros = []
-    registros = []
-
-    for r in rows:
-        payload = f"{r['timestamp_utc']}|{r['client_ip']}|{r['apostas_json']}|{r['filtros_json']}|{r['prev_hash']}"
-        hash_calc = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-        integ_prev = (r["prev_hash"] == esperado_prev)
-        integ_hash = (r["record_hash"] == hash_calc)
-
-        if not integ_prev:
-            erros.append(f"ID #{r['id']}: prev_hash quebrado (esperado {esperado_prev[:12]}..., encontrado {r['prev_hash'][:12]}...).")
-        if not integ_hash:
-            erros.append(f"ID #{r['id']}: record_hash adulterado (recalculado {hash_calc[:12]}..., gravado {r['record_hash'][:12]}...).")
-
-        esperado_prev = r["record_hash"]
-        registros.append({
-            "id": r["id"],
-            "timestamp_utc": r["timestamp_utc"],
-            "client_ip": r["client_ip"],
-            "qtd_jogos": r["qtd_jogos"],
-            "qtd_dezenas": r["qtd_dezenas"],
-            "apostas_json": r["apostas_json"],
-            "filtros_json": r["filtros_json"],
-            "prev_hash": r["prev_hash"],
-            "record_hash": r["record_hash"],
-            "integro": integ_prev and integ_hash,
-        })
-
-    return (len(erros) == 0), len(rows), erros, registros
-:
+def init_db():
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute("""
@@ -137,6 +84,57 @@ def registrar_geracao(client_ip: str, qtd_jogos: int, qtd_dezenas: int, apostas:
         "prev_hash": prev_hash,
         "record_hash": record_hash,
     }
+
+
+def verificar_integridade_chain() -> tuple:
+    """
+    Recalcula todos os hashes da tabela geracoes em ordem crescente de ID
+    para provar se algum registro foi alterado ou apagado.
+    Retorna (ok: bool, total: int, erros: list[str], registros: list[dict]).
+    """
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, timestamp_utc, client_ip, qtd_jogos, qtd_dezenas,
+               apostas_json, filtros_json, prev_hash, record_hash
+        FROM geracoes
+        ORDER BY id ASC
+    """)
+    rows = cur.fetchall()
+    conn.close()
+
+    esperado_prev = "0" * 64
+    erros = []
+    registros = []
+
+    for r in rows:
+        payload = f"{r['timestamp_utc']}|{r['client_ip']}|{r['apostas_json']}|{r['filtros_json']}|{r['prev_hash']}"
+        hash_calc = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+        integ_prev = (r["prev_hash"] == esperado_prev)
+        integ_hash = (r["record_hash"] == hash_calc)
+
+        if not integ_prev:
+            erros.append(f"ID #{r['id']}: prev_hash quebrado (esperado {esperado_prev[:12]}..., encontrado {r['prev_hash'][:12]}...).")
+        if not integ_hash:
+            erros.append(f"ID #{r['id']}: record_hash adulterado (recalculado {hash_calc[:12]}..., gravado {r['record_hash'][:12]}...).")
+
+        esperado_prev = r["record_hash"]
+        registros.append({
+            "id": r["id"],
+            "timestamp_utc": r["timestamp_utc"],
+            "client_ip": r["client_ip"],
+            "qtd_jogos": r["qtd_jogos"],
+            "qtd_dezenas": r["qtd_dezenas"],
+            "apostas_json": r["apostas_json"],
+            "filtros_json": r["filtros_json"],
+            "prev_hash": r["prev_hash"],
+            "record_hash": r["record_hash"],
+            "integro": integ_prev and integ_hash,
+        })
+
+    return (len(erros) == 0), len(rows), erros, registros
 
 
 def get_client_ip() -> str:
